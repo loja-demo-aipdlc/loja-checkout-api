@@ -1,9 +1,11 @@
 # Deploy da checkout-api no Lambda (etapa 5; spec 12, CORE-20, CORE-35, CORE-36).
-#   liberar -> o motor só libera o digest que está num plano G4 aprovado e mergeado, com proveniência de builder
-#              confiável (atestação conferida de novo) e verificação; devolve as flags do plano
+#   liberar -> workflow do aipdlc-checks, que fixa a versão do motor por quórum de governança (achado A-39). Só
+#              libera o digest de um G4 aprovado e ainda válido, com proveniência e verificação. Devolve as flags e o
+#              estado de produção esperado, lidos do registro do G4
 #   deploy  -> environment production (só o branch principal; a role da AWS só aceita este environment):
-#              copia a imagem pelo digest, atualiza a função, confere o digest resolvido, aplica as flags do plano,
-#              publica a versão, aponta o alias production e testa
+#              compara a produção com o estado esperado, copia a imagem pelo digest, atualiza a função, confere o
+#              digest e as flags da versão nova, aponta o alias production e testa. O alias só muda se ainda for o da
+#              comparação (RevisionId): outra mudança no meio faz a AWS recusar a troca (CC-36-13, achado A-40)
 # O registro do deploy (check aipdlc-deploy) não sai daqui: a identidade de verificação (GitHub App aipdlc-verify)
 # lê na AWS o que o alias production roda, no fim deste workflow, e confere contra o G4 (ROADMAP F0, passo 4).
 # Antes de usar fora da demo, fixe cada action pelo SHA completo do commit.
@@ -35,8 +37,6 @@ env:
 jobs:
   liberar:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -44,45 +44,12 @@ jobs:
       checks: read
       attestations: read
       packages: read
-    outputs:
-      flags: ${{ steps.liberar.outputs.flags }}
-      source_commit: ${{ steps.liberar.outputs.source_commit }}
-    steps:
-      - name: Entradas no formato esperado
-        run: |
-          [[ "$UOW" =~ ^uow-[a-z0-9]+-[0-9]{4}-[0-9]{4}$ ]] || { echo "::error::uow inválida"; exit 1; }
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::digest inválido"; exit 1; }
-
-      - name: Motor dos checks (somente leitura)
-        uses: actions/checkout@v4
-        with:
-          repository: gabrielmissio/ai-pdlc
-          ref: main
-          token: ${{ secrets.AIPDLC_ENGINE_TOKEN }}
-          path: engine
-          persist-credentials: false
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Dependências fixadas
-        run: pip install -q -r engine/requirements.txt
-
-      - name: Liberação (plano G4, proveniência e verificação)
-        id: liberar
-        working-directory: engine/examples/loja-demo/repos/aipdlc-checks
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python -m aipdlc liberar --repo "${GITHUB_REPOSITORY#*/}" --uow "$UOW" --digest "$DIGEST" --saida "$RUNNER_TEMP/liberacao"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: liberacao
-          path: ${{ runner.temp }}/liberacao
-          retention-days: 90
+    uses: loja-demo-aipdlc/aipdlc-checks/.github/workflows/liberar.yml@main
+    with:
+      uow: ${{ inputs.uow }}
+      digest: ${{ inputs.digest }}
+    secrets:
+      AIPDLC_ENGINE_TOKEN: ${{ secrets.AIPDLC_ENGINE_TOKEN }}
 
   deploy:
     needs: liberar
@@ -102,6 +69,30 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+
+      - name: Produção igual ao estado esperado pelo G4
+        id: antes
+        env:
+          ESPERADO_DIGEST: ${{ needs.liberar.outputs.expected_digest }}
+          ESPERADO_FLAGS: ${{ needs.liberar.outputs.expected_flags }}
+        run: |
+          set -euo pipefail
+          [ -n "$ESPERADO_DIGEST" ] || { echo "::error::o G4 não tem digest esperado: a produção não pode ser conferida"; exit 1; }
+          alias=$(aws lambda get-alias --function-name "$FUNCTION" --name production --output json)
+          versao=$(jq -er .FunctionVersion <<<"$alias")
+          revisao=$(jq -er .RevisionId <<<"$alias")
+          jq -e '(.RoutingConfig.AdditionalVersionWeights // {}) == {}' <<<"$alias" >/dev/null \
+            || { echo "::error::o alias production divide o tráfego entre versões"; exit 1; }
+          fn=$(aws lambda get-function --function-name "$FUNCTION" --qualifier "$versao" --output json)
+          digest=$(jq -er '.Code.ResolvedImageUri | split("@")[1]' <<<"$fn")
+          flags=$(jq -r '(.Configuration.Environment.Variables.CHECKOUT_FLAGS // "") | split(",")
+                         | map(gsub("^ +| +$"; "")) | map(select(. != "")) | unique | join(",")' <<<"$fn")
+          if [ "$digest" != "$ESPERADO_DIGEST" ] || [ "$flags" != "$ESPERADO_FLAGS" ]; then
+            echo "::error::a produção mudou desde o G4: roda $digest (flags: ${flags:-nenhuma}); o esperado é $ESPERADO_DIGEST (flags: ${ESPERADO_FLAGS:-nenhuma}). É preciso um G4 novo"
+            exit 1
+          fi
+          echo "versao=$versao" >> "$GITHUB_OUTPUT"
+          echo "revisao=$revisao" >> "$GITHUB_OUTPUT"
 
       - name: Imagem no ECR pelo digest (mesmo digest do GHCR)
         id: ecr
@@ -129,24 +120,30 @@ jobs:
             --environment "$(jq -cn --arg f "$FLAGS" '{Variables:{CHECKOUT_FLAGS:$f}}')" >/dev/null
           aws lambda wait function-updated-v2 --function-name "$FUNCTION"
 
-      - name: Versão nova, com o digest conferido
+      - name: Versão nova, com o digest e as flags conferidos
         id: versao
         run: |
+          set -euo pipefail
           v=$(aws lambda publish-version --function-name "$FUNCTION" \
               --description "$UOW ${DIGEST:0:19}" --query Version --output text)
-          got=$(aws lambda get-function --function-name "$FUNCTION" --qualifier "$v" \
-                --query Code.ResolvedImageUri --output text)
-          [ "${got##*@}" = "$DIGEST" ] || { echo "::error::a versão $v roda ${got##*@}, o plano diz $DIGEST"; exit 1; }
+          fn=$(aws lambda get-function --function-name "$FUNCTION" --qualifier "$v" --output json)
+          got=$(jq -er '.Code.ResolvedImageUri | split("@")[1]' <<<"$fn")
+          flags=$(jq -r '.Configuration.Environment.Variables.CHECKOUT_FLAGS // ""' <<<"$fn")
+          [ "$got" = "$DIGEST" ] && [ "$flags" = "$FLAGS" ] \
+            || { echo "::error::a versão $v roda $got (flags: ${flags:-nenhuma}); o plano diz $DIGEST (flags: ${FLAGS:-nenhuma})"; exit 1; }
           echo "versao=$v" >> "$GITHUB_OUTPUT"
-          echo "anterior=$(aws lambda get-alias --function-name "$FUNCTION" --name production \
-                --query FunctionVersion --output text)" >> "$GITHUB_OUTPUT"
 
       - name: Alias production na versão nova, com teste e volta automática
         env:
           VERSAO: ${{ steps.versao.outputs.versao }}
-          ANTERIOR: ${{ steps.versao.outputs.anterior }}
+          ANTERIOR: ${{ steps.antes.outputs.versao }}
+          REVISAO: ${{ steps.antes.outputs.revisao }}
         run: |
-          aws lambda update-alias --function-name "$FUNCTION" --name production --function-version "$VERSAO" >/dev/null
+          set -euo pipefail
+          # Com --revision-id, a AWS só troca o alias se ele ainda for o que foi comparado com o G4
+          nova=$(aws lambda update-alias --function-name "$FUNCTION" --name production --function-version "$VERSAO" \
+                 --revision-id "$REVISAO" --query RevisionId --output text) \
+            || { echo "::error::o alias production mudou depois da comparação ou a AWS recusou a troca. Nada foi trocado por este deploy"; exit 1; }
           ok=false
           for i in $(seq 1 10); do
             if curl -sf "${FUNCTION_URL%/}/health" -o health.json && python3 - <<'PY'
@@ -158,9 +155,12 @@ jobs:
             then ok=true; break; fi
             sleep 3
           done
-          cat health.json 2>/dev/null; echo
+          cat health.json 2>/dev/null || echo "o app não respondeu em /health"
           if [ "$ok" != true ]; then
-            aws lambda update-alias --function-name "$FUNCTION" --name production --function-version "$ANTERIOR" >/dev/null
+            # A volta também só vale se ninguém mexeu no alias depois da troca
+            aws lambda update-alias --function-name "$FUNCTION" --name production --function-version "$ANTERIOR" \
+              --revision-id "$nova" >/dev/null \
+              || { echo "::error::teste falhou, e o alias production NÃO voltou: confira a produção agora"; exit 1; }
             echo "::error::teste falhou: alias production voltou para a versão $ANTERIOR"; exit 1
           fi
           echo "### Em produção: versão $VERSAO, \`$DIGEST\`, flags: ${FLAGS:-nenhuma}" >> "$GITHUB_STEP_SUMMARY"
