@@ -240,5 +240,81 @@ class FlagDesligada(unittest.TestCase):
         self.assertIs(ligada['flags'][FLAG], True)
 
 
+class EntradaInvalida(unittest.TestCase):
+    """Rodada 2 (V-01, V-04): a mesma regra de Cart.add do /carrinho/total (unit_cents < 0 ou quantity < 1)."""
+
+    def corpo(self, itens=None, adicionar=None):
+        corpo = {'customer_id': CLIENTE[0], 'items': itens if itens is not None else [item(1, 100)]}
+        if adicionar is not None:
+            corpo['add'] = adicionar
+        return corpo
+
+    def invalidos(self):
+        valido = item(1, 100)
+        return [
+            {**valido, 'unit_cents': -1},
+            {**valido, 'quantity': 0},
+            {**valido, 'quantity': -1},
+        ]
+
+    def test_v01_item_invalido_em_items_responde_422(self):
+        """uow-loja-2026-0209 V-01 (decisão do PO no G3): unit_cents negativo ou quantity < 1 em items dá 422."""
+        for ruim in self.invalidos():
+            with self.subTest(item=ruim):
+                status, _ = chamar(ROTA, self.corpo(itens=[ruim]), FLAG)
+                self.assertEqual(status, 422)
+
+    def test_v01_item_invalido_em_add_responde_422(self):
+        """uow-loja-2026-0209 V-01 (decisão do PO no G3): unit_cents negativo ou quantity < 1 em add dá 422."""
+        for ruim in self.invalidos():
+            with self.subTest(add=ruim):
+                status, _ = chamar(ROTA, self.corpo(adicionar=ruim), FLAG)
+                self.assertEqual(status, 422)
+
+    def test_v04_flag_desligada_responde_404_mesmo_com_corpo_invalido(self):
+        """uow-loja-2026-0209 V-04 (decisão do PO no G3): sem a flag, 404 até com corpo inválido."""
+        sem_cliente = {'items': [item(1, 100)]}
+        quantidade_negativa = self.corpo(itens=[{**item(1, 100), 'quantity': -1}])
+        add_negativo = self.corpo(adicionar={**item(1, 100), 'quantity': -1})
+        for corpo in (sem_cliente, quantidade_negativa, add_negativo):
+            with self.subTest(corpo=corpo):
+                status, _ = chamar(ROTA, corpo, '')
+                self.assertEqual(status, 404)
+
+
+class DecisoesDoPO(unittest.TestCase):
+    def test_ca_03_mensagem_fala_do_mes_quando_o_mes_restringe(self):
+        """uow-loja-2026-0209 CA-03 (texto): sem barrar, com o mês restringindo, diz que cabe neste mês."""
+        r = limites(1500, [item(2, 500)])
+        texto = asc(r['mensagem'])
+        self.assertFalse(r['barrado'])
+        self.assertEqual(r['limite_que_restringe'], 'mes')
+        self.assertIn('neste mes', texto)
+        self.assertNotIn('neste pedido', texto)
+        self.assertIn('500', texto)
+        for palavra in PROIBIDAS:
+            self.assertNotIn(palavra, texto)
+
+    def test_cliente_fora_da_tabela_responde_422(self):
+        """uow-loja-2026-0209 (decisão do PO no G3): customer_id fora da tabela fictícia dá 422."""
+        corpo = {'customer_id': 'c-fora-da-tabela', 'items': [item(1, 100)]}
+        status, _ = chamar(ROTA, corpo, FLAG)
+        self.assertEqual(status, 422)
+
+    def test_unidades_e_valor_juntos_falam_das_unidades(self):
+        """uow-loja-2026-0209 (decisão do PO no G3): unidades e valor estouram juntos: tipo 'unidades' e a
+        mensagem fala das unidades, pois diminuir só o valor não resolve."""
+        # 4 x R$ 100 no carrinho + 3 x R$ 600: 7 unidades (limite 5) e R$ 2.200 (limite do pedido R$ 2.000)
+        r = limites(0, [item(4, 100)], adicionar=item(3, 600))
+        self.assertTrue(r['barrado'])
+        self.assertEqual(r['limite_atingido'], {'tipo': 'unidades', 'limite': 5, 'disponivel': 1})
+        texto = asc(r['mensagem'])
+        self.assertIn('unidade', texto)
+        self.assertIn('quantidade', texto)
+        self.assertNotIn('esperar', texto)
+        for palavra in PROIBIDAS:
+            self.assertNotIn(palavra, texto)
+
+
 if __name__ == '__main__':
     unittest.main()
