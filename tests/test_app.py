@@ -25,10 +25,16 @@ def call(path, body=None):
 
 @unittest.skipUnless(URL, 'CHECKOUT_URL não definido: testes da imagem em execução')
 class Api(unittest.TestCase):
-    def test_health_com_a_flag_do_cupom_desligada(self):
+    def test_health_com_as_flags_desligadas(self):
         status, body = call('/health')
         self.assertEqual(status, 200)
-        self.assertEqual(body['flags'], {'cupom-primeira-compra': False})
+        self.assertEqual(body['flags'], {'cupom-primeira-compra': False, 'limite-proprio-hospedamais': False})
+
+    def test_limites_do_hospedamais_nao_existem_com_a_flag_desligada(self):
+        """uow-loja-2026-0209: sem a flag, a rota de limites responde 404."""
+        status, _ = call('/carrinho/limites', {'customer_id': 'c-mes-0', 'items': [
+            {'sku': 'hospedamais', 'unit_cents': 50000, 'quantity': 2}]})
+        self.assertEqual(status, 404)
 
     def test_imagem_traz_o_lambda_web_adapter(self):
         # Roda dentro da imagem: a mesma imagem (mesmo digest) precisa servir no Lambda

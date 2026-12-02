@@ -1,7 +1,7 @@
 """Regra de desconto. O cupom de primeira compra fica atrás da flag cupom-primeira-compra (uow-loja-2026-0201)."""
 
 # Desligada em produção; liga só pelo plano de release (G4)
-FLAGS = {'cupom-primeira-compra': False}
+FLAGS = {'cupom-primeira-compra': False, 'limite-proprio-hospedamais': False}
 FIRST_PURCHASE = 'PRIMEIRA10'
 
 

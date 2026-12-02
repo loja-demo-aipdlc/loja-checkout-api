@@ -5,9 +5,10 @@ aprovado no G4 (CORE-20). Sem a variável, todas ficam desligadas.
 """
 import os
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from . import limits
 from .cart import Cart
 from .pricing.discount import FLAGS
 
@@ -30,6 +31,12 @@ class CartIn(BaseModel):
     first_purchase: bool = False
 
 
+class LimitesIn(BaseModel):
+    customer_id: str
+    items: list[ItemIn] = Field(default_factory=list)
+    add: ItemIn | None = None
+
+
 app = FastAPI(title='loja-checkout-api')
 
 
@@ -48,3 +55,19 @@ def total(body: CartIn):
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     return {'subtotal_cents': cart.subtotal_cents(), 'total_cents': total_cents}
+
+
+@app.post('/carrinho/limites')
+async def carrinho_limites(request: Request):
+    # uow-loja-2026-0209: atrás da flag limite-proprio-hospedamais; desligada, a rota não existe (404 antes de validar)
+    if not flags_from_env().get('limite-proprio-hospedamais'):
+        raise HTTPException(status_code=404, detail='Not Found')
+    try:
+        body = LimitesIn.model_validate(await request.json())
+        # mesma regra de Cart.add (unit_cents < 0 ou quantity < 1)
+        cart = Cart(body.customer_id)
+        for i in [*body.items, *([body.add] if body.add else [])]:
+            cart.add(i.sku, i.unit_cents, i.quantity)
+        return limits.avaliar(body.customer_id, body.items, body.add)
+    except ValueError as e:  # inclui ValidationError, JSON inválido e ClienteDesconhecido
+        raise HTTPException(status_code=422, detail=str(e)) from e
