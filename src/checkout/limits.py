@@ -20,7 +20,10 @@ USO_MES_CENTS = {
 }
 
 # Textos provisórios. Nenhum fala de risco, de análise de fraude nem promete a compra.
-MSG_SALDO = 'Ainda cabem {valor} e {unidades} neste pedido.'
+MSG_SALDO = {
+    'pedido': 'Ainda cabem {valor} e {unidades} neste pedido.',
+    'mes': 'Ainda cabem {valor} e {unidades} neste mês.',
+}
 MSG_SALDO_SEM_UNIDADES = 'Não cabem mais unidades neste pedido. O valor que ainda cabe é {valor}.'
 MSG_BARRADO = {
     'pedido': 'Limite do pedido atingido: o limite é de {limite} por pedido e ainda cabem {disponivel}. '
@@ -105,7 +108,7 @@ def avaliar(customer_id, items, add=None):
             mensagem = MSG_SALDO_SEM_UNIDADES.format(valor=reais(ainda_valor))
         else:
             restringe = 'pedido' if saldo_pedido <= saldo_mes else 'mes'
-            mensagem = MSG_SALDO.format(valor=reais(ainda_valor), unidades=_unidades(ainda_un))
+            mensagem = MSG_SALDO[restringe].format(valor=reais(ainda_valor), unidades=_unidades(ainda_un))
 
     return {
         'ainda_cabe': {'valor_cents': ainda_valor, 'unidades': ainda_un},
