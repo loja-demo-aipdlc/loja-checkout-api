@@ -8,6 +8,7 @@ import os
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from . import limits
 from .cart import Cart
 from .pricing.discount import FLAGS
 
@@ -30,6 +31,12 @@ class CartIn(BaseModel):
     first_purchase: bool = False
 
 
+class LimitesIn(BaseModel):
+    customer_id: str
+    items: list[ItemIn] = Field(default_factory=list)
+    add: ItemIn | None = None
+
+
 app = FastAPI(title='loja-checkout-api')
 
 
@@ -48,3 +55,14 @@ def total(body: CartIn):
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     return {'subtotal_cents': cart.subtotal_cents(), 'total_cents': total_cents}
+
+
+@app.post('/carrinho/limites')
+def carrinho_limites(body: LimitesIn):
+    # uow-loja-2026-0209: atrás da flag limite-proprio-hospedamais; desligada, a rota não existe
+    if not flags_from_env().get('limite-proprio-hospedamais'):
+        raise HTTPException(status_code=404, detail='Not Found')
+    try:
+        return limits.avaliar(body.customer_id, body.items, body.add)
+    except limits.ClienteDesconhecido as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
