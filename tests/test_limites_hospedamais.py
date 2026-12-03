@@ -153,6 +153,40 @@ class BloqueioDizQualLimite(unittest.TestCase):
         self.assertEqual(r['limite_atingido'], {'tipo': 'unidades', 'limite': 5, 'disponivel': 1})
         self.assert_sem_risco(r)
 
+    def test_ca_09_concordancia_com_1_unidade(self):
+        """uow-loja-2026-0209 CA-09 (2d): resta 1 unidade: 'ainda cabe 1 unidade', sem 'cabem 1'."""
+        r = limites(0, [item(4, 50)], adicionar=item(2, 50))
+        texto = asc(r['mensagem'])
+        self.assertEqual(r['limite_atingido']['tipo'], 'unidades')
+        self.assertIn('ainda cabe 1 unidade', texto)
+        self.assertNotIn('cabem 1 ', texto)
+        self.assertNotIn('1 unidades', texto)
+        self.assert_sem_risco(r)
+
+    def test_ca_09_concordancia_com_2_unidades(self):
+        """uow-loja-2026-0209 CA-09 (2d): restam 2 unidades: 'ainda cabem 2 unidades'."""
+        r = limites(0, [item(3, 50)], adicionar=item(3, 50))
+        texto = asc(r['mensagem'])
+        self.assertEqual(r['limite_atingido'], {'tipo': 'unidades', 'limite': 5, 'disponivel': 2})
+        self.assertIn('ainda cabem 2 unidades', texto)
+        self.assert_sem_risco(r)
+
+    def test_ca_09_concordancia_com_0_unidade(self):
+        """uow-loja-2026-0209 CA-09 (2d): não resta unidade: 'não cabe mais nenhuma unidade'."""
+        r = limites(0, [item(5, 50)], adicionar=item(1, 50))
+        texto = asc(r['mensagem'])
+        self.assertEqual(r['limite_atingido'], {'tipo': 'unidades', 'limite': 5, 'disponivel': 0})
+        self.assertIn('nao cabe mais nenhuma unidade', texto)
+        self.assertNotIn('0 unidade', texto)
+        self.assert_sem_risco(r)
+
+    def test_ca_09_outras_mensagens_de_bloqueio_nao_mudam(self):
+        """uow-loja-2026-0209 CA-09 (2d): pedido e mês seguem com 'ainda cabem R$ 500'."""
+        pedido = limites(0, [item(3, 500)], adicionar=item(2, 500))
+        mes = limites(2500, [item(2, 500)])
+        self.assertIn('ainda cabem R$ 500', pedido['mensagem'])
+        self.assertIn('ainda cabem R$ 500 neste mês', mes['mensagem'])
+
 
 class LimitesExatosSaoAceitos(unittest.TestCase):
     def test_ca_10_exatamente_5_unidades(self):
