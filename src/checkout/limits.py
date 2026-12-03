@@ -31,7 +31,7 @@ MSG_BARRADO = {
     'mes': 'Limite do mês atingido: o limite é de {limite} por mês e ainda cabem {disponivel} neste mês. '
            'Você pode diminuir o valor ou esperar o próximo mês.',
     'unidades': 'Limite de unidades atingido: o limite é de {limite} unidades por pedido e '
-                'ainda cabem {disponivel}. Você pode diminuir a quantidade.',
+                '{cabe}. Você pode diminuir a quantidade.',
 }
 
 
@@ -47,6 +47,14 @@ def reais(cents):
 
 def _unidades(n):
     return f'{n} unidade' if n == 1 else f'{n} unidades'
+
+
+def _cabe_unidades(n):
+    if n == 0:
+        return 'não cabe mais nenhuma unidade'
+    if n == 1:
+        return 'ainda cabe 1 unidade'
+    return f'ainda cabem {n} unidades'
 
 
 def _soma(itens):
@@ -98,7 +106,7 @@ def avaliar(customer_id, items, add=None):
         atingido = {'tipo': tipo, 'limite': limite, 'disponivel': disponivel}
         fmt = (lambda v: str(v)) if tipo == 'unidades' else reais
         if tipo == 'unidades':
-            mensagem = MSG_BARRADO[tipo].format(limite=limite, disponivel=_unidades(disponivel))
+            mensagem = MSG_BARRADO[tipo].format(limite=limite, cabe=_cabe_unidades(disponivel))
         else:
             mensagem = MSG_BARRADO[tipo].format(limite=fmt(limite), disponivel=fmt(disponivel))
         restringe = tipo
