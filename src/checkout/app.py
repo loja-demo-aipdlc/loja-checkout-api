@@ -5,7 +5,7 @@ aprovado no G4 (CORE-20). Sem a variável, todas ficam desligadas.
 """
 import os
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from . import limits
@@ -38,6 +38,29 @@ class LimitesIn(BaseModel):
 
 
 app = FastAPI(title='loja-checkout-api')
+
+# uow-loja-2026-0209 (2b-cors): CORS só para a origem da tela e só com a flag limite-proprio-hospedamais ligada
+ORIGEM_TELA = 'https://d7l4qmbm9b7jt.cloudfront.net'
+
+
+@app.middleware('http')
+async def cors_da_tela(request: Request, call_next):
+    liberado = (
+        flags_from_env().get('limite-proprio-hospedamais')
+        and request.headers.get('origin') == ORIGEM_TELA
+    )
+    if not liberado:
+        return await call_next(request)
+    if request.method == 'OPTIONS' and 'access-control-request-method' in request.headers:
+        response = Response(status_code=204, headers={
+            'Access-Control-Allow-Methods': 'POST',
+            'Access-Control-Allow-Headers': 'content-type',
+        })
+    else:
+        response = await call_next(request)
+    response.headers['Access-Control-Allow-Origin'] = ORIGEM_TELA
+    response.headers['Vary'] = 'Origin'
+    return response
 
 
 @app.get('/health')
