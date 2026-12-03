@@ -36,6 +36,26 @@ class Api(unittest.TestCase):
             {'sku': 'hospedamais', 'unit_cents': 50000, 'quantity': 2}]})
         self.assertEqual(status, 404)
 
+    def test_sem_cabecalho_de_cors_com_a_flag_desligada(self):
+        """uow-loja-2026-0209 2b-cors: sem a flag, a origem da tela não recebe cabeçalho de CORS (nem no preflight)."""
+        origem = 'https://d7l4qmbm9b7jt.cloudfront.net'
+        pedidos = [
+            ('GET', '/health', {'Origin': origem}, None),
+            ('POST', '/carrinho/total', {'Origin': origem, 'Content-Type': 'application/json'},
+             json.dumps({'customer_id': 'c-1', 'items': [{'sku': 'sku-1', 'unit_cents': 1990}]}).encode()),
+            ('OPTIONS', '/carrinho/total', {'Origin': origem, 'Access-Control-Request-Method': 'POST',
+                                            'Access-Control-Request-Headers': 'content-type'}, None),
+        ]
+        for method, path, headers, data in pedidos:
+            with self.subTest(method=method, path=path):
+                req = urllib.request.Request(URL + path, method=method, data=data, headers=headers)
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        recebidos = r.headers
+                except urllib.error.HTTPError as e:
+                    recebidos = e.headers
+                self.assertEqual([k for k in recebidos if k.lower().startswith('access-control-')], [])
+
     def test_imagem_traz_o_lambda_web_adapter(self):
         # Roda dentro da imagem: a mesma imagem (mesmo digest) precisa servir no Lambda
         self.assertTrue(os.access('/opt/extensions/lambda-adapter', os.X_OK))
