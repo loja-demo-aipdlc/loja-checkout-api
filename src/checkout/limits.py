@@ -1,4 +1,4 @@
-"""Limites próprios do HospedaMais (uow-loja-2026-0209, fatia 1). Atrás da flag limite-proprio-hospedamais.
+"""Limites do HospedaMais e do RotaJá (uow-loja-2026-0209, fatias 1 e 3a). Atrás da flag limite-proprio-hospedamais.
 
 O sistema de limites da empresa não existe nesta organização: o uso do mês é uma tabela fixa e simulada de clientes
 fictícios. Valores em centavos. Os textos das mensagens ficam todos aqui e são provisórios até o PO revisar.
@@ -9,7 +9,14 @@ MAX_UNIDADES = 5
 MAX_PEDIDO_CENTS = 200000
 MAX_MES_CENTS = 300000
 
-# customer_id fictício -> já comprado no mês, em centavos (simulado)
+# Limite por gift card (fatia 3a). O HospedaMais tem limite próprio; o RotaJá segue o limite comum (RN-01 e RN-02).
+# 'nome' identifica o gift card nas mensagens; vazio no HospedaMais, cujas mensagens não mudam.
+LIMITES = {
+    'hospedamais': {'unidades': MAX_UNIDADES, 'pedido': MAX_PEDIDO_CENTS, 'mes': MAX_MES_CENTS, 'nome': ''},
+    'rotaja': {'unidades': 2, 'pedido': 50000, 'mes': 100000, 'nome': 'RotaJá'},
+}
+
+# customer_id fictício -> já comprado no mês de HospedaMais, em centavos (simulado)
 USO_MES_CENTS = {
     'c-mes-0': 0,
     'c-mes-1000': 100000,
@@ -20,17 +27,18 @@ USO_MES_CENTS = {
 }
 
 # Textos provisórios. Nenhum fala de risco, de análise de fraude nem promete a compra.
+# {gc} é vazio no HospedaMais e traz o nome do gift card nos outros (" de RotaJá", " do RotaJá").
 MSG_SALDO = {
-    'pedido': 'Ainda cabem {valor} e {unidades} neste pedido.',
-    'mes': 'Ainda cabem {valor} e {unidades} neste mês.',
+    'pedido': 'Ainda cabem {valor} e {unidades}{gc} neste pedido.',
+    'mes': 'Ainda cabem {valor} e {unidades}{gc} neste mês.',
 }
-MSG_SALDO_SEM_UNIDADES = 'Não cabem mais unidades neste pedido. O valor que ainda cabe é {valor}.'
+MSG_SALDO_SEM_UNIDADES = 'Não cabem mais unidades{gc} neste pedido. O valor que ainda cabe é {valor}.'
 MSG_BARRADO = {
-    'pedido': 'Limite do pedido atingido: o limite é de {limite} por pedido e ainda cabem {disponivel}. '
+    'pedido': 'Limite do pedido{gc} atingido: o limite é de {limite} por pedido e ainda cabem {disponivel}. '
               'Você pode diminuir a quantidade ou o valor.',
-    'mes': 'Limite do mês atingido: o limite é de {limite} por mês e ainda cabem {disponivel} neste mês. '
+    'mes': 'Limite do mês{gc} atingido: o limite é de {limite} por mês e ainda cabem {disponivel} neste mês. '
            'Você pode diminuir o valor ou esperar o próximo mês.',
-    'unidades': 'Limite de unidades atingido: o limite é de {limite} unidades por pedido e '
+    'unidades': 'Limite de unidades{gc} atingido: o limite é de {limite} unidades por pedido e '
                 '{cabe}. Você pode diminuir a quantidade.',
 }
 
@@ -57,22 +65,29 @@ def _cabe_unidades(n):
     return f'ainda cabem {n} unidades'
 
 
-def _soma(itens):
-    itens = [i for i in itens if i.sku == SKU]
+def _soma(itens, sku):
+    itens = [i for i in itens if i.sku == sku]
     return sum(i.quantity for i in itens), sum(i.quantity * i.unit_cents for i in itens)
 
 
-def avaliar(customer_id, items, add=None):
-    """Confere o HospedaMais contra o limite próprio. Outros SKUs não entram (carrinho misto é a fatia 3).
+def _uso_mes(sku, customer_id):
+    # O mês do RotaJá é simulado em R$ 0 para todos os clientes de demonstração (plano 3a, item 2).
+    return USO_MES_CENTS[customer_id] if sku == SKU else 0
 
-    A tentativa é o item `add`, se houver; sem ele, é o próprio carrinho. O resto conta como já usado.
+
+def _avaliar_sku(sku, customer_id, items, add):
+    """Confere um gift card só com os itens dele.
+
+    A tentativa é o `add` desse SKU, se houver; senão, o próprio carrinho. O resto conta como já usado.
     """
-    if customer_id not in USO_MES_CENTS:
-        raise ClienteDesconhecido('cliente desconhecido')
-    mes = USO_MES_CENTS[customer_id]
-    cart_un, cart_cents = _soma(items)
-    if add is not None:
-        add_un, add_cents = _soma([add])
+    lim = LIMITES[sku]
+    max_un, max_pedido, max_mes = lim['unidades'], lim['pedido'], lim['mes']
+    gc = f" de {lim['nome']}" if lim['nome'] else ''
+    gc_do = f" do {lim['nome']}" if lim['nome'] else ''
+    mes = _uso_mes(sku, customer_id)
+    cart_un, cart_cents = _soma(items, sku)
+    if add is not None and add.sku == sku:
+        add_un, add_cents = _soma([add], sku)
         base_un, base_cents = cart_un, cart_cents
     else:
         add_un, add_cents = cart_un, cart_cents
@@ -80,21 +95,21 @@ def avaliar(customer_id, items, add=None):
     total_un = base_un + add_un
     total_cents = base_cents + add_cents
 
-    saldo_pedido = MAX_PEDIDO_CENTS - total_cents
-    saldo_mes = MAX_MES_CENTS - mes - total_cents
-    unidades = MAX_UNIDADES - total_un
+    saldo_pedido = max_pedido - total_cents
+    saldo_mes = max_mes - mes - total_cents
+    unidades = max_un - total_un
 
     estouros = {}
     if unidades < 0:
-        estouros['unidades'] = (MAX_UNIDADES, MAX_UNIDADES - base_un)
+        estouros['unidades'] = (max_un, max_un - base_un)
     if saldo_pedido < 0 or saldo_mes < 0:
         # Dois limites de valor: fala do que tem menos saldo (DEC-09); empate fica com o pedido.
-        disp_pedido = max(0, MAX_PEDIDO_CENTS - base_cents)
-        disp_mes = max(0, MAX_MES_CENTS - mes - base_cents)
+        disp_pedido = max(0, max_pedido - base_cents)
+        disp_mes = max(0, max_mes - mes - base_cents)
         if saldo_pedido < 0 and (saldo_mes >= 0 or disp_pedido <= disp_mes):
-            estouros['pedido'] = (MAX_PEDIDO_CENTS, disp_pedido)
+            estouros['pedido'] = (max_pedido, disp_pedido)
         else:
-            estouros['mes'] = (MAX_MES_CENTS, disp_mes)
+            estouros['mes'] = (max_mes, disp_mes)
 
     ainda_valor = max(0, min(saldo_pedido, saldo_mes))
     ainda_un = max(0, unidades)
@@ -104,19 +119,18 @@ def avaliar(customer_id, items, add=None):
         tipo = 'unidades' if 'unidades' in estouros else next(iter(estouros))
         limite, disponivel = estouros[tipo]
         atingido = {'tipo': tipo, 'limite': limite, 'disponivel': disponivel}
-        fmt = (lambda v: str(v)) if tipo == 'unidades' else reais
         if tipo == 'unidades':
-            mensagem = MSG_BARRADO[tipo].format(limite=limite, cabe=_cabe_unidades(disponivel))
+            mensagem = MSG_BARRADO[tipo].format(gc=gc_do, limite=limite, cabe=_cabe_unidades(disponivel))
         else:
-            mensagem = MSG_BARRADO[tipo].format(limite=fmt(limite), disponivel=fmt(disponivel))
+            mensagem = MSG_BARRADO[tipo].format(gc=gc_do, limite=reais(limite), disponivel=reais(disponivel))
         restringe = tipo
     else:
         if ainda_un == 0:
             restringe = 'unidades'
-            mensagem = MSG_SALDO_SEM_UNIDADES.format(valor=reais(ainda_valor))
+            mensagem = MSG_SALDO_SEM_UNIDADES.format(gc=gc_do, valor=reais(ainda_valor))
         else:
             restringe = 'pedido' if saldo_pedido <= saldo_mes else 'mes'
-            mensagem = MSG_SALDO[restringe].format(valor=reais(ainda_valor), unidades=_unidades(ainda_un))
+            mensagem = MSG_SALDO[restringe].format(gc=gc, valor=reais(ainda_valor), unidades=_unidades(ainda_un))
 
     return {
         'ainda_cabe': {'valor_cents': ainda_valor, 'unidades': ainda_un},
@@ -127,3 +141,26 @@ def avaliar(customer_id, items, add=None):
         'limite_atingido': atingido,
         'mensagem': mensagem,
     }
+
+
+_CAMPOS_POR_SKU = ('ainda_cabe', 'saldo_pedido_cents', 'saldo_mes_cents', 'limite_que_restringe')
+
+
+def avaliar(customer_id, items, add=None):
+    """Confere cada gift card do carrinho contra o limite dele, sem contar os outros (CA-13, CA-14).
+
+    Os campos de topo descrevem o gift card de `sku`: o do `add`, se houver; senão, o HospedaMais. `por_sku` traz
+    cada gift card presente em `items` ou `add`. SKUs fora de LIMITES ficam fora da rota.
+    """
+    if customer_id not in USO_MES_CENTS:
+        raise ClienteDesconhecido('cliente desconhecido')
+    sku = add.sku if add is not None and add.sku in LIMITES else SKU
+    presentes = {i.sku for i in [*items, *([add] if add is not None else [])]}
+    resposta = _avaliar_sku(sku, customer_id, items, add)
+    resposta['sku'] = sku
+    resposta['por_sku'] = {}
+    for s in LIMITES:
+        if s in presentes:
+            dados = resposta if s == sku else _avaliar_sku(s, customer_id, items, add)
+            resposta['por_sku'][s] = {c: dados[c] for c in _CAMPOS_POR_SKU}
+    return resposta
